@@ -153,7 +153,9 @@ async function carregar(bytes: Uint8Array): Promise<{ lib: typeof import("pdf-li
   return { lib, doc };
 }
 
-function mapearLinhas(form: ReturnType<PDFDocument["getForm"]>): Linha[] {
+// Tipos de campo via instanceof: o build de produção renomeia as classes do
+// pdf-lib, então comparar constructor.name só funciona no `next dev`.
+function mapearLinhas(lib: typeof import("pdf-lib"), form: ReturnType<PDFDocument["getForm"]>): Linha[] {
   const dropdowns = form
     .getFields()
     .filter((f) => /^Dropdown1\.\d+$/.test(f.getName()))
@@ -162,7 +164,7 @@ function mapearLinhas(form: ReturnType<PDFDocument["getForm"]>): Linha[] {
   if (dropdowns.length !== MAX_LINHAS)
     throw new ErroModelo("Este PDF não parece ser o formulário de alteração de rateio da Neoenergia.");
 
-  const textos = form.getFields().filter((f): f is PDFTextField => f.constructor.name === "PDFTextField");
+  const textos = form.getFields().filter((f): f is PDFTextField => f instanceof lib.PDFTextField);
   const pos = textos.map((t) => {
     const r = t.acroField.getWidgets()[0].getRectangle();
     return { t, x: r.x, y: r.y, nome: t.getName() };
@@ -191,16 +193,16 @@ const txt = (form: ReturnType<PDFDocument["getForm"]>, nome: string) =>
 
 /** Lê um PDF do modelo e devolve os dados que ele já traz preenchidos. */
 export async function lerFormulario(bytes: Uint8Array): Promise<DadosRateio> {
-  const { doc } = await carregar(bytes);
+  const { lib, doc } = await carregar(bytes);
   const form = doc.getForm();
   validarModelo(form);
-  const linhas = mapearLinhas(form);
+  const linhas = mapearLinhas(lib, form);
   const tipo: TipoRateio = form.getRadioGroup("Group1").getSelected() === "Choice2" ? "prioridade" : "percentual";
 
   return {
     tipo,
     linhas: linhas.map((l) => {
-      const sel = l.uc.constructor.name === "PDFDropdown" ? (l.uc as import("pdf-lib").PDFDropdown).getSelected()[0] : "";
+      const sel = l.uc instanceof lib.PDFDropdown ? l.uc.getSelected()[0] : "";
       const uc: TipoUc = sel === UC_GERADORA || sel === UC_COMPENSACAO ? sel : UC_VAZIA;
       const bruto = (tipo === "percentual" ? l.pct : l.pri).getText() ?? "";
       let valor = bruto.trim();
@@ -233,7 +235,7 @@ export async function gerarPdf(bytesOriginais: Uint8Array, d: DadosRateio): Prom
   const { PDFName, PDFNumber, PDFHexString, StandardFonts } = lib;
   const form = doc.getForm();
   validarModelo(form);
-  const linhas = mapearLinhas(form);
+  const linhas = mapearLinhas(lib, form);
 
   const brutos: [PDFTextField, string][] = []; // valor real a restaurar após gerar a aparência
   const setar = (campo: PDFTextField, exibido: string, real: string = exibido) => {
