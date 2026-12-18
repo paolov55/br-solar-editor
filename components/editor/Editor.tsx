@@ -36,27 +36,34 @@ function refDe(inv) {
   return (Number(inv.kwh) || 0) * (Number(inv.tarifa) || 0);
 }
 // Lançamentos livres da fatura (ex.: "CIP - municipal GD"): taxa soma, desconto subtrai.
-function saldoExtras(lista) {
-  return (lista || []).reduce((acc, x) => acc + (x.tipo === 'desconto' ? -1 : 1) * (Number(x.valor) || 0), 0);
+// O desconto % do cliente incide só sobre o consumo (gera o subtotal); os lançamentos somam ao subtotal.
+// Se `descontar` estiver marcado, o desconto % também vale para aquele lançamento.
+function fatorDesc(inv) { return 1 - (Number(inv.desconto) || 0) / 100; }
+function efeitoExtra(x, fator) {
+  const v = (x.tipo === 'desconto' ? -1 : 1) * (Number(x.valor) || 0);
+  return x.descontar && fator !== undefined ? v * fator : v;
 }
-// Valor sobre o qual incide o desconto % do cliente: referência + lançamentos (por conta, se houver várias).
-function baseDe(inv) {
-  if (inv.tipo === 'fixa') return (Number(inv.contratado) || 0) + (Number(inv.taxaMinima) || 0) + saldoExtras(inv.extras);
+function saldoExtras(lista, fator) {
+  return (lista || []).reduce((acc, x) => acc + efeitoExtra(x, fator), 0);
+}
+// Consumo já com o desconto do cliente (fixa: contratado + taxa mínima, sem desconto %).
+function subtotalDe(inv) {
+  if (inv.tipo === 'fixa') return (Number(inv.contratado) || 0) + (Number(inv.taxaMinima) || 0);
   const contas = inv.contas || [];
   if (contas.length >= 2) {
-    return contas.reduce((acc, c) => acc + refDe({ valorRef: c.valorRef, kwh: c.kwh, tarifa: inv.tarifa }) + saldoExtras(c.extras), 0);
+    return contas.reduce((acc, c) => acc + refDe({ valorRef: c.valorRef, kwh: c.kwh, tarifa: inv.tarifa }), 0) * fatorDesc(inv);
   }
-  return refDe(inv) + saldoExtras(inv.extras);
-}
-function totalDe(inv) {
-  if (inv.tipo === 'fixa') return baseDe(inv);
-  return baseDe(inv) * (1 - (Number(inv.desconto) || 0) / 100);
+  return refDe(inv) * fatorDesc(inv);
 }
 function extrasTotalDe(inv) {
   if (inv.tipo === 'fixa') return saldoExtras(inv.extras);
+  const f = fatorDesc(inv);
   const contas = inv.contas || [];
-  if (contas.length >= 2) return contas.reduce((acc, c) => acc + saldoExtras(c.extras), 0);
-  return saldoExtras(inv.extras);
+  if (contas.length >= 2) return contas.reduce((acc, c) => acc + saldoExtras(c.extras, f), 0);
+  return saldoExtras(inv.extras, f);
+}
+function totalDe(inv) {
+  return subtotalDe(inv) + extrasTotalDe(inv);
 }
 
 /** Linhas do formulário de "taxas e descontos adicionais"; `grava` recebe a lista nova. */
@@ -68,12 +75,14 @@ function formExtras(lista, grava) {
       nome: x.nome || '',
       valor: x.valor === undefined || x.valor === null ? '' : x.valor,
       tipo: x.tipo === 'desconto' ? 'desconto' : 'taxa',
+      descontar: !!x.descontar,
+      onDescontar: e => alterar(i, 'descontar', e.target.checked),
       onNome: e => alterar(i, 'nome', e.target.value),
       onValor: e => alterar(i, 'valor', e.target.value),
       onTipo: e => alterar(i, 'tipo', e.target.value),
       onRemover: () => grava(itens.filter((y, j) => j !== i))
     })),
-    onAdd: () => grava(itens.concat([{ nome: '', valor: '', tipo: 'taxa' }]))
+    onAdd: () => grava(itens.concat([{ nome: '', valor: '', tipo: 'taxa', descontar: false }]))
   };
 }
 
@@ -397,12 +406,11 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
     if (!d) return { valorRef: 0, descontoValor: 0, total: 0 };
     const extras = extrasTotalDe(d);
     if (d.tipo === 'fixa') {
-      return { valorRef: 0, extras: extras, descontoValor: 0, total: totalDe(d) };
+      return { valorRef: 0, subtotal: subtotalDe(d), extras: extras, descontoValor: 0, total: totalDe(d) };
     }
     const valorRef = refDe(d);
-    const base = baseDe(d);
-    const total = totalDe(d);
-    return { valorRef: valorRef, extras: extras, descontoValor: base - total, total: total };
+    const subtotal = subtotalDe(d);
+    return { valorRef: valorRef, subtotal: subtotal, extras: extras, descontoValor: valorRef - subtotal, total: subtotal + extras };
   }
 
   msgEconomia(d) {
@@ -674,19 +682,22 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
     const pillDesc = '-' + (Number(d.desconto) || 0) + '%';
     const linhas = String(d.endereco || '').split('\n').filter(l => l.trim());
     const VERDE = '#3E8E3E';
-    const sinal = x => (x.tipo === 'desconto' ? '− ' : '+ ') + brl(Number(x.valor) || 0);
+    const fator = fatorDesc(d);
+    const sinal = x => (x.tipo === 'desconto' ? '− ' : '+ ') + brl(Math.abs(efeitoExtra(x, fator)));
     const rotuloExtra = x => (x.nome || '').trim() || (x.tipo === 'desconto' ? 'Desconto' : 'Taxa');
     const usaExtra = x => (Number(x.valor) || 0) !== 0 || !!(x.nome || '').trim();
     // linha fina de lançamento (taxa soma; desconto subtrai, em verde)
     const linhasExtras = lista => (lista || []).filter(usaExtra).map(x => ({
       label: rotuloExtra(x), sub: '', valor: sinal(x), valorCor: x.tipo === 'desconto' ? VERDE : '#151515',
-      temPill: false, pill: '', compacta: false, slim: true
+      temPill: !!x.descontar && isConsumo, pill: pillDesc, compacta: false, slim: true
     }));
+    const linhaSubtotal = v => ({ label: 'Subtotal', sub: '', valor: brl(v), valorCor: '#151515', temPill: false, pill: '', compacta: false, slim: true, forte: true });
     const montarMulti = compactoMulti => {
       const out = [];
       contasDe.forEach((c, i) => {
         const ref = refDe({ valorRef: c.valorRef, kwh: c.kwh, tarifa: d.tarifa });
-        const final = (ref + saldoExtras(c.extras)) * (1 - (Number(d.desconto) || 0) / 100);
+        const subConta = ref * fator;
+        const final = subConta + saldoExtras(c.extras, fator);
         const label = 'Conta ' + (i + 1) + ' - Consumo ' + intBr(c.kwh) + ' kWh';
         if (compactoMulti) {
           const sub = 'Valor referência ' + concess + ' ' + brl(ref)
@@ -694,8 +705,8 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
           out.push({ label: label, sub: sub, valor: brl(final), valorCor: VERDE, temPill: true, pill: pillDesc, compacta: true });
         } else {
           out.push({ label: label, sub: 'Valor referência ' + concess, valor: brl(ref), valorCor: '#151515', temPill: false, pill: '', compacta: false });
+          out.push({ label: 'Desconto cliente', sub: '', valor: brl(subConta), valorCor: VERDE, temPill: true, pill: pillDesc, compacta: false });
           linhasExtras(c.extras).forEach(l => out.push(l));
-          out.push({ label: 'Desconto cliente', sub: '', valor: brl(final), valorCor: VERDE, temPill: true, pill: pillDesc, compacta: false });
         }
       });
       return out;
@@ -715,14 +726,18 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         rows = montarMulti(true);
       }
     } else if (isConsumo) {
-      rows = [{ label: 'Consumo ' + intBr(d.kwh) + ' kWh', sub: 'Valor referência ' + concess, valor: brl(calc.valorRef), valorCor: '#151515', temPill: false, pill: '' }]
-        .concat(linhasExtras(d.extras))
-        .concat([{ label: 'Desconto cliente', sub: '', valor: brl(calc.total), valorCor: '#151515', temPill: true, pill: pillDesc }]);
+      const ex = linhasExtras(d.extras);
+      rows = [
+        { label: 'Consumo ' + intBr(d.kwh) + ' kWh', sub: 'Valor referência ' + concess, valor: brl(calc.valorRef), valorCor: '#151515', temPill: false, pill: '' },
+        { label: 'Desconto cliente', sub: '', valor: brl(calc.subtotal), valorCor: '#151515', temPill: true, pill: pillDesc }
+      ].concat(ex.length ? [linhaSubtotal(calc.subtotal)] : []).concat(ex);
     } else {
       rows = [
         { label: 'Contratado', sub: '', valor: brl(d.contratado), valorCor: '#151515', temPill: false, pill: '' },
         { label: 'Taxa mínima', sub: '', valor: brl(d.taxaMinima), valorCor: '#151515', temPill: false, pill: '' }
-      ].concat(linhasExtras(d.extras));
+      ];
+      const ex = linhasExtras(d.extras);
+      if (ex.length) rows = rows.concat([linhaSubtotal(calc.subtotal)], ex);
     }
     let detTop = detTop0;
     let ecoTop = Math.max(ecoTop0, detTop0 + fimDetalhe(alturaLinhas(rows)));
@@ -940,7 +955,7 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         pix: d.pix, favorecido: d.favorecido, banco: d.banco, agencia: d.agencia, conta: d.conta
       },
       calc: {
-        valorRef: brl(calc.valorRef), descontoValor: brl(calc.descontoValor), total: brl(calc.total),
+        valorRef: brl(calc.valorRef), descontoValor: brl(calc.descontoValor), total: brl(calc.total), subtotal: brl(calc.subtotal),
         temExtras: Math.abs(calc.extras) > 0.004, extras: (calc.extras < 0 ? '−\u00a0' : '+\u00a0') + brl(Math.abs(calc.extras))
       },
       concessionaria: d.concessionaria || 'Neoenergia',
@@ -1087,6 +1102,7 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         { k: 'Vencimento', v: dataBr(d.vencimento) },
         { k: 'Tipo', v: isConsumo ? 'Por consumo' : 'Valor fixo' }
       ].concat(multi ? [{ k: 'Contas', v: contasDe.length + ' contas' }] : [])
+        .concat(Math.abs(calc.extras) > 0.004 ? [{ k: 'Subtotal', v: brl(calc.subtotal) }] : [])
         .concat(Math.abs(calc.extras) > 0.004 ? [{ k: 'Taxas/descontos adicionais', v: (calc.extras < 0 ? '−\u00a0' : '+\u00a0') + brl(Math.abs(calc.extras)) }] : [])
         .concat([{ k: 'Total a pagar', v: brl(calc.total) }]),
       economiaMsg: this.msgEconomia(d),

@@ -35,15 +35,23 @@ export type ContaConsumo = {
   extras?: Lancamento[];
 };
 
-/** Campo livre da fatura (ex.: "CIP - municipal GD"): taxa soma ao total, desconto subtrai. Entra antes do desconto %. */
+/** Campo livre da fatura (ex.: "CIP - municipal GD"): taxa soma ao total, desconto subtrai. Entra depois do desconto % (subtotal), salvo `descontar`. */
 export type Lancamento = {
   nome: string;
   valor: number | string;
   tipo: "taxa" | "desconto";
+  /** o desconto % do cliente também vale para este lançamento (padrão: não) */
+  descontar?: boolean;
 };
 
-export function saldoExtras(lista?: Lancamento[]) {
-  return (lista ?? []).reduce((acc, x) => acc + (x.tipo === "desconto" ? -1 : 1) * (Number(x.valor) || 0), 0);
+function efeitoExtra(x: Lancamento, fator?: number) {
+  const v = (x.tipo === "desconto" ? -1 : 1) * (Number(x.valor) || 0);
+  return x.descontar && fator !== undefined ? v * fator : v;
+}
+
+/** Soma dos lançamentos (taxa soma, desconto subtrai). Com `fator`, os marcados `descontar` também recebem o desconto %. */
+export function saldoExtras(lista?: Lancamento[], fator?: number) {
+  return (lista ?? []).reduce((acc, x) => acc + efeitoExtra(x, fator), 0);
 }
 
 export type Fatura = {
@@ -89,29 +97,34 @@ export function refDe(f: Pick<Fatura, "valorRef" | "kwh" | "tarifa">) {
   return (Number(f.kwh) || 0) * (Number(f.tarifa) || 0);
 }
 
-/** Valor sobre o qual incide o desconto %: referência + lançamentos (por conta, se houver várias). */
-export function baseDe(f: Fatura) {
-  if (f.tipo === "fixa") return (Number(f.contratado) || 0) + (Number(f.taxaMinima) || 0) + saldoExtras(f.extras);
+const fatorDesc = (f: Fatura) => 1 - (Number(f.desconto) || 0) / 100;
+
+/** Consumo já com o desconto do cliente (fixa: contratado + taxa mínima). */
+export function subtotalDe(f: Fatura) {
+  if (f.tipo === "fixa") return (Number(f.contratado) || 0) + (Number(f.taxaMinima) || 0);
   if (f.contas && f.contas.length >= 2) {
-    return f.contas.reduce(
-      (acc, c) => acc + refDe({ valorRef: Number(c.valorRef) || 0, kwh: Number(c.kwh) || 0, tarifa: f.tarifa }) + saldoExtras(c.extras),
-      0,
+    return (
+      f.contas.reduce((acc, c) => acc + refDe({ valorRef: Number(c.valorRef) || 0, kwh: Number(c.kwh) || 0, tarifa: f.tarifa }), 0) * fatorDesc(f)
     );
   }
-  return refDe(f) + saldoExtras(f.extras);
+  return refDe(f) * fatorDesc(f);
+}
+
+export function extrasDe(f: Fatura) {
+  if (f.tipo === "fixa") return saldoExtras(f.extras);
+  if (f.contas && f.contas.length >= 2) return f.contas.reduce((acc, c) => acc + saldoExtras(c.extras, fatorDesc(f)), 0);
+  return saldoExtras(f.extras, fatorDesc(f));
 }
 
 export function totalDe(f: Fatura) {
-  if (f.tipo === "fixa") return baseDe(f);
-  return baseDe(f) * (1 - (Number(f.desconto) || 0) / 100);
+  return subtotalDe(f) + extrasDe(f);
 }
 
 export function calcular(f: Fatura | null) {
   if (!f) return { valorRef: 0, descontoValor: 0, total: 0 };
   if (f.tipo === "fixa") return { valorRef: 0, descontoValor: 0, total: totalDe(f) };
   const valorRef = refDe(f);
-  const total = totalDe(f);
-  return { valorRef, descontoValor: baseDe(f) - total, total };
+  return { valorRef, descontoValor: valorRef - subtotalDe(f), total: totalDe(f) };
 }
 
 export function msgEconomia(f: Fatura | null) {
