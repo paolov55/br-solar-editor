@@ -5,7 +5,7 @@ import type { Vals } from "../types";
 const campo = { border: "1px solid #DDD", borderRadius: "9px", padding: "10px 12px", fontSize: "15px", outline: "none", minWidth: 0 } as const;
 
 /** Taxas e descontos adicionais (ex.: "CIP - municipal GD"): taxa soma ao total, desconto subtrai. */
-function Extras({ f, id }: { f: any; id: string }) {
+function Extras({ f, id, consumo }: { f: any; id: string; consumo: boolean }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       <datalist id={"sug-" + id}>
@@ -20,6 +20,12 @@ function Extras({ f, id }: { f: any; id: string }) {
             <option value="desconto">Desconto (subtrai)</option>
           </select>
           <button className="hv11" onClick={x.onRemover} style={{ cursor: "pointer", background: "none", border: "none", color: "#A33", fontSize: "13.5px", fontWeight: "600" }}>Remover</button>
+          {consumo && (
+            <label style={{ flex: "1 1 100%", display: "flex", alignItems: "center", gap: "8px", fontSize: "13.5px", color: "#555", fontWeight: "600", cursor: "pointer" }}>
+              <input type="checkbox" checked={x.descontar} onChange={x.onDescontar} style={{ width: "16px", height: "16px", accentColor: "#FF8D02", cursor: "pointer" }} />
+              Desconto se aplica a esse valor?
+            </label>
+          )}
         </div>
       ))}
       <button className="hv10" onClick={f.onAdd} style={{ cursor: "pointer", background: "#fff", border: "1px dashed #C9C9CE", borderRadius: "10px", padding: "10px", fontSize: "14px", fontWeight: "600", color: "#444" }}>+ Adicionar taxa ou desconto</button>
@@ -114,7 +120,7 @@ export function Wizard({ v, previewRef }: { v: Vals; previewRef?: Ref<HTMLElemen
                     </label>
                   </div>
                 )}
-                {!v.multi && <Extras f={v.extrasForm} id="f" />}
+                {!v.multi && <Extras f={v.extrasForm} id="f" consumo />}
                 {v.multi && (v.contasForm as any[]).map((c: any, ic: number) => (
                   <Fragment key={ic}>
                     <div style={{ border: "1px solid #E2E2E5", borderRadius: "11px", padding: "13px 14px", display: "flex", flexDirection: "column", gap: "11px" }}>
@@ -132,7 +138,7 @@ export function Wizard({ v, previewRef }: { v: Vals; previewRef?: Ref<HTMLElemen
                           <input type="number" step="0.01" value={c.valorRef ?? ""} onChange={c.onValorRef} style={{ border: "1px solid #DDD", borderRadius: "9px", padding: "11px 12px", fontSize: "15px", outline: "none" }} />
                         </label>
                       </div>
-                      <Extras f={c.extras} id={"c" + ic} />
+                      <Extras f={c.extras} id={"c" + ic} consumo />
                     </div>
                   </Fragment>
                 ))}
@@ -150,6 +156,12 @@ export function Wizard({ v, previewRef }: { v: Vals; previewRef?: Ref<HTMLElemen
                     <span>Valor referência{" "}{v.concessionaria}</span>
                     <strong style={{ color: "#151515", fontWeight: "700" }}>{v.calc.valorRef}</strong>
                   </div>
+                  {v.calc.temExtras && (
+                    <div style={{ display: "flex", justifyContent: "space-between", color: "#666" }}>
+                      <span>Subtotal (com desconto)</span>
+                      <strong style={{ color: "#151515", fontWeight: "700" }}>{v.calc.subtotal}</strong>
+                    </div>
+                  )}
                   {v.calc.temExtras && (
                     <div style={{ display: "flex", justifyContent: "space-between", color: "#666" }}>
                       <span>Taxas e descontos adicionais</span>
@@ -179,7 +191,7 @@ export function Wizard({ v, previewRef }: { v: Vals; previewRef?: Ref<HTMLElemen
                     <input type="number" step="0.01" value={v.d.taxaMinima ?? ""} onChange={v.onTaxa} style={{ border: "1px solid #DDD", borderRadius: "9px", padding: "11px 12px", fontSize: "18px", fontWeight: "700", outline: "none" }} />
                   </label>
                 </div>
-                <Extras f={v.extrasForm} id="x" />
+                <Extras f={v.extrasForm} id="x" consumo={false} />
                 <div style={{ borderTop: "1px solid #EEE", paddingTop: "13px", display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
                   <span style={{ fontWeight: "700" }}>Total da fatura</span>
                   <strong style={{ fontFamily: "var(--font-barlow-condensed), sans-serif", fontSize: "26px", fontWeight: "800", color: "#FF8D02" }}>{v.calc.total}</strong>
@@ -342,7 +354,7 @@ export function Wizard({ v, previewRef }: { v: Vals; previewRef?: Ref<HTMLElemen
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", padding: row.slim || row.compacta ? "5px 0 4px" : "9px 0 8px", borderBottom: "1px solid #CFCFCF" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                           <div>
-                            <div style={{ fontSize: row.slim ? "15px" : "17px", fontWeight: row.slim ? "500" : "600", lineHeight: "1.15" }}>{row.label}</div>
+                            <div style={{ fontSize: row.slim ? "15px" : "17px", fontWeight: row.forte ? "700" : row.slim ? "500" : "600", lineHeight: "1.15" }}>{row.label}</div>
                             <div style={{ fontSize: "11px", fontWeight: "400", color: "#7A7A7A", letterSpacing: "0.04em" }}>{row.sub}</div>
                           </div>
                           {row.temPill && (
