@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { exigirSessao } from "@/lib/auth/sessao";
-import { dataEmBrasilia, hoje } from "@/lib/cobranca/datas";
-import { calcularSituacao, garantirCobrancas, obterConfig } from "@/lib/cobranca/status";
+import { dataEmBrasilia, hoje, somarDias } from "@/lib/cobranca/datas";
+import { CARENCIA_DIAS, calcularSituacao, garantirCobrancas, obterConfig } from "@/lib/cobranca/status";
 import { conciliarPendentes } from "@/lib/mercadopago";
 import { db } from "@/lib/supabase/admin";
 import { brl, dataBr, refLabel } from "@/lib/format";
@@ -59,8 +59,8 @@ async function Conteudo({ busca }: { busca: Promise<Busca> }) {
   const lista = [...cobrancas].reverse();
   const erro = ERROS[um(params.erro) ?? ""];
 
-  const situacaoTxt = { em_dia: "Em dia", a_vencer: "A vencer", vencida: "Bloqueado" }[sit.estado];
-  const situacaoCor = { em_dia: "text-green-700", a_vencer: "text-[#c96a00]", vencida: "text-red-600" }[sit.estado];
+  const situacaoTxt = { em_dia: "Em dia", a_vencer: "A vencer", carencia: "Em carência", vencida: "Bloqueado" }[sit.estado];
+  const situacaoCor = { em_dia: "text-green-700", a_vencer: "text-[#c96a00]", carencia: "text-red-600", vencida: "text-red-600" }[sit.estado];
 
   return (
     <div className="max-w-5xl w-full mx-auto px-5 py-8 flex flex-col gap-5">
@@ -71,7 +71,7 @@ async function Conteudo({ busca }: { busca: Promise<Busca> }) {
           rotulo={`Situação de ${loginUsuario || "usuário"}`}
           valor={situacaoTxt}
           cor={situacaoCor}
-          detalhe={sit.estado === "vencida" ? "Acesso bloqueado até pagar" : sit.estado === "a_vencer" ? "Lembrete exibido" : "Sem pendências"}
+          detalhe={sit.estado === "vencida" ? "Acesso bloqueado até pagar" : sit.estado === "carencia" ? `Vencida; acesso liberado até ${sit.aberta ? dataBr(somarDias(sit.aberta.vencimento, CARENCIA_DIAS)) : "—"}` : sit.estado === "a_vencer" ? "Lembrete exibido" : "Sem pendências"}
         />
         <Card
           rotulo="Próximo vencimento"

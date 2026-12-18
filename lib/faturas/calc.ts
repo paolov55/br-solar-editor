@@ -32,7 +32,19 @@ export type ContaPagamento = {
 export type ContaConsumo = {
   kwh: number | string;
   valorRef: number | string;
+  extras?: Lancamento[];
 };
+
+/** Campo livre da fatura (ex.: "CIP - municipal GD"): taxa soma ao total, desconto subtrai. Entra antes do desconto %. */
+export type Lancamento = {
+  nome: string;
+  valor: number | string;
+  tipo: "taxa" | "desconto";
+};
+
+export function saldoExtras(lista?: Lancamento[]) {
+  return (lista ?? []).reduce((acc, x) => acc + (x.tipo === "desconto" ? -1 : 1) * (Number(x.valor) || 0), 0);
+}
 
 export type Fatura = {
   id: string; // "" enquanto não salva
@@ -48,6 +60,7 @@ export type Fatura = {
   tarifa: number;
   valorRef: number | null; // null → kwh × tarifa
   contas?: ContaConsumo[]; // 2+ contas → kwh e valorRef acima são a soma delas
+  extras?: Lancamento[]; // fatura de uma conta ou fixa (com 2+ contas, cada conta tem os seus)
   desconto: number;
   concessionaria: string;
   contratado: number;
@@ -76,24 +89,36 @@ export function refDe(f: Pick<Fatura, "valorRef" | "kwh" | "tarifa">) {
   return (Number(f.kwh) || 0) * (Number(f.tarifa) || 0);
 }
 
+/** Valor sobre o qual incide o desconto %: referência + lançamentos (por conta, se houver várias). */
+export function baseDe(f: Fatura) {
+  if (f.tipo === "fixa") return (Number(f.contratado) || 0) + (Number(f.taxaMinima) || 0) + saldoExtras(f.extras);
+  if (f.contas && f.contas.length >= 2) {
+    return f.contas.reduce(
+      (acc, c) => acc + refDe({ valorRef: Number(c.valorRef) || 0, kwh: Number(c.kwh) || 0, tarifa: f.tarifa }) + saldoExtras(c.extras),
+      0,
+    );
+  }
+  return refDe(f) + saldoExtras(f.extras);
+}
+
 export function totalDe(f: Fatura) {
-  if (f.tipo === "fixa") return (Number(f.contratado) || 0) + (Number(f.taxaMinima) || 0);
-  return refDe(f) * (1 - (Number(f.desconto) || 0) / 100);
+  if (f.tipo === "fixa") return baseDe(f);
+  return baseDe(f) * (1 - (Number(f.desconto) || 0) / 100);
 }
 
 export function calcular(f: Fatura | null) {
   if (!f) return { valorRef: 0, descontoValor: 0, total: 0 };
   if (f.tipo === "fixa") return { valorRef: 0, descontoValor: 0, total: totalDe(f) };
   const valorRef = refDe(f);
-  const total = valorRef * (1 - (Number(f.desconto) || 0) / 100);
-  return { valorRef, descontoValor: valorRef - total, total };
+  const total = totalDe(f);
+  return { valorRef, descontoValor: baseDe(f) - total, total };
 }
 
 export function msgEconomia(f: Fatura | null) {
   if (!f) return "";
   if (f.tipo === "fixa") return "Parabéns! Você economizou bastante esse mês!";
   const c = calcular(f);
-  const eco = arredondaEconomia(Math.max(0, c.valorRef - c.total));
+  const eco = arredondaEconomia(Math.max(0, c.descontoValor));
   return `Parabéns! Sua economia em relação ao valor da ${f.concessionaria || "Neoenergia"} foi de mais de ${brl(eco)}.`;
 }
 

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useFeedback } from "@/components/ui/feedback";
 import { nomeArquivoPdf } from "@/lib/pdf/exportar";
+import { avisarMomentoChave } from "@/lib/cobranca/momento-chave";
 import {
   ErroModelo,
   MAX_LINHAS,
@@ -106,6 +107,7 @@ export default function RateioEditor() {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast("PDF gerado.");
+      avisarMomentoChave();
     } catch {
       toast("Não foi possível gerar o PDF.");
     }

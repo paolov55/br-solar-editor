@@ -16,6 +16,7 @@ import {
   FIN_PADRAO, GARANTIAS_PADRAO, ITENS_PADRAO, ITENS_SERVICO_PADRAO, REND_PADRAO, TIPOS_ITEM,
 } from "@/lib/propostas/padroes";
 import { baixarPdf, nomeArquivoPdf } from "@/lib/pdf/exportar";
+import { avisarMomentoChave } from "@/lib/cobranca/momento-chave";
 import "./hover.css";
 import { Docs } from "./views/Docs";
 import { DocsWizard } from "./views/DocsWizard";
@@ -34,9 +35,46 @@ function refDe(inv) {
   if (inv.valorRef !== undefined && inv.valorRef !== '' && inv.valorRef !== null) return Number(inv.valorRef) || 0;
   return (Number(inv.kwh) || 0) * (Number(inv.tarifa) || 0);
 }
+// Lançamentos livres da fatura (ex.: "CIP - municipal GD"): taxa soma, desconto subtrai.
+function saldoExtras(lista) {
+  return (lista || []).reduce((acc, x) => acc + (x.tipo === 'desconto' ? -1 : 1) * (Number(x.valor) || 0), 0);
+}
+// Valor sobre o qual incide o desconto % do cliente: referência + lançamentos (por conta, se houver várias).
+function baseDe(inv) {
+  if (inv.tipo === 'fixa') return (Number(inv.contratado) || 0) + (Number(inv.taxaMinima) || 0) + saldoExtras(inv.extras);
+  const contas = inv.contas || [];
+  if (contas.length >= 2) {
+    return contas.reduce((acc, c) => acc + refDe({ valorRef: c.valorRef, kwh: c.kwh, tarifa: inv.tarifa }) + saldoExtras(c.extras), 0);
+  }
+  return refDe(inv) + saldoExtras(inv.extras);
+}
 function totalDe(inv) {
-  if (inv.tipo === 'fixa') return (Number(inv.contratado) || 0) + (Number(inv.taxaMinima) || 0);
-  return refDe(inv) * (1 - (Number(inv.desconto) || 0) / 100);
+  if (inv.tipo === 'fixa') return baseDe(inv);
+  return baseDe(inv) * (1 - (Number(inv.desconto) || 0) / 100);
+}
+function extrasTotalDe(inv) {
+  if (inv.tipo === 'fixa') return saldoExtras(inv.extras);
+  const contas = inv.contas || [];
+  if (contas.length >= 2) return contas.reduce((acc, c) => acc + saldoExtras(c.extras), 0);
+  return saldoExtras(inv.extras);
+}
+
+/** Linhas do formulário de "taxas e descontos adicionais"; `grava` recebe a lista nova. */
+function formExtras(lista, grava) {
+  const itens = lista || [];
+  const alterar = (i, campo, valor) => grava(itens.map((y, j) => (j === i ? Object.assign({}, y, { [campo]: valor }) : y)));
+  return {
+    itens: itens.map((x, i) => ({
+      nome: x.nome || '',
+      valor: x.valor === undefined || x.valor === null ? '' : x.valor,
+      tipo: x.tipo === 'desconto' ? 'desconto' : 'taxa',
+      onNome: e => alterar(i, 'nome', e.target.value),
+      onValor: e => alterar(i, 'valor', e.target.value),
+      onTipo: e => alterar(i, 'tipo', e.target.value),
+      onRemover: () => grava(itens.filter((y, j) => j !== i))
+    })),
+    onAdd: () => grava(itens.concat([{ nome: '', valor: '', tipo: 'taxa' }]))
+  };
 }
 
 const CLIENTES_SEED = [
@@ -150,6 +188,7 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         try {
           await baixarPdf(nome);
           this.flash('PDF gerado.');
+          avisarMomentoChave();
         } catch (e) {
           console.error(e);
           this.flash('Não foi possível gerar o PDF.');
@@ -197,6 +236,7 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         garantiasPadrao: this.state.garantiasPadrao, rendPadrao: this.state.rendPadrao
       }));
     } catch (e) { /* sem storage */ }
+    avisarMomentoChave();
     return propostas;
   }
 
@@ -211,6 +251,7 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
     try {
       localStorage.setItem('brsolar.pacotes.v1', JSON.stringify({ pacotes: pacotes }));
     } catch (e) { /* sem storage */ }
+    avisarMomentoChave();
     return pacotes;
   }
 
@@ -226,11 +267,11 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
   setContas(contas) {
     if (contas.length < 2) {
       const u = contas[0] || { kwh: 0, valorRef: 0 };
-      this.patchMany({ contas: [], kwh: u.kwh, valorRef: u.valorRef });
+      this.patchMany({ contas: [], kwh: u.kwh, valorRef: u.valorRef, extras: u.extras || [] });
       return;
     }
     const soma = campo => contas.reduce((acc, c) => acc + (Number(c[campo]) || 0), 0);
-    this.patchMany({ contas: contas, kwh: soma('kwh'), valorRef: Math.round(soma('valorRef') * 100) / 100 });
+    this.patchMany({ contas: contas, extras: [], kwh: soma('kwh'), valorRef: Math.round(soma('valorRef') * 100) / 100 });
   }
 
   medir = () => {
@@ -348,25 +389,27 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
       : [d].concat(this.state.faturas);
     this.setState({ faturas: faturas });
     this.persist(faturas);
+    avisarMomentoChave();
     return faturas;
   }
 
   calcular(d) {
     if (!d) return { valorRef: 0, descontoValor: 0, total: 0 };
+    const extras = extrasTotalDe(d);
     if (d.tipo === 'fixa') {
-      const total = (Number(d.contratado) || 0) + (Number(d.taxaMinima) || 0);
-      return { valorRef: 0, descontoValor: 0, total: total };
+      return { valorRef: 0, extras: extras, descontoValor: 0, total: totalDe(d) };
     }
     const valorRef = refDe(d);
-    const total = valorRef * (1 - (Number(d.desconto) || 0) / 100);
-    return { valorRef: valorRef, descontoValor: valorRef - total, total: total };
+    const base = baseDe(d);
+    const total = totalDe(d);
+    return { valorRef: valorRef, extras: extras, descontoValor: base - total, total: total };
   }
 
   msgEconomia(d) {
     if (!d) return '';
     if (d.tipo === 'fixa') return 'Parabéns! Você economizou bastante esse mês!';
     const c = this.calcular(d);
-    const eco = arredondaEconomia(Math.max(0, c.valorRef - c.total));
+    const eco = arredondaEconomia(Math.max(0, c.descontoValor));
     return 'Parabéns! Sua economia em relação ao valor da ' + (d.concessionaria || 'Neoenergia') + ' foi de mais de ' + brl(eco) + '.';
   }
 
@@ -631,30 +674,63 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
     const pillDesc = '-' + (Number(d.desconto) || 0) + '%';
     const linhas = String(d.endereco || '').split('\n').filter(l => l.trim());
     const VERDE = '#3E8E3E';
-    let rows;
-    if (multi) {
-      rows = [];
+    const sinal = x => (x.tipo === 'desconto' ? '− ' : '+ ') + brl(Number(x.valor) || 0);
+    const rotuloExtra = x => (x.nome || '').trim() || (x.tipo === 'desconto' ? 'Desconto' : 'Taxa');
+    const usaExtra = x => (Number(x.valor) || 0) !== 0 || !!(x.nome || '').trim();
+    // linha fina de lançamento (taxa soma; desconto subtrai, em verde)
+    const linhasExtras = lista => (lista || []).filter(usaExtra).map(x => ({
+      label: rotuloExtra(x), sub: '', valor: sinal(x), valorCor: x.tipo === 'desconto' ? VERDE : '#151515',
+      temPill: false, pill: '', compacta: false, slim: true
+    }));
+    const montarMulti = compactoMulti => {
+      const out = [];
       contasDe.forEach((c, i) => {
         const ref = refDe({ valorRef: c.valorRef, kwh: c.kwh, tarifa: d.tarifa });
-        const final = ref * (1 - (Number(d.desconto) || 0) / 100);
+        const final = (ref + saldoExtras(c.extras)) * (1 - (Number(d.desconto) || 0) / 100);
         const label = 'Conta ' + (i + 1) + ' - Consumo ' + intBr(c.kwh) + ' kWh';
-        if (compacta) {
-          rows.push({ label: label, sub: 'Valor referência ' + concess + ' ' + brl(ref), valor: brl(final), valorCor: VERDE, temPill: true, pill: pillDesc, compacta: true });
+        if (compactoMulti) {
+          const sub = 'Valor referência ' + concess + ' ' + brl(ref)
+            + (c.extras || []).filter(usaExtra).map(x => ' · ' + rotuloExtra(x) + ' ' + sinal(x)).join('');
+          out.push({ label: label, sub: sub, valor: brl(final), valorCor: VERDE, temPill: true, pill: pillDesc, compacta: true });
         } else {
-          rows.push({ label: label, sub: 'Valor referência ' + concess, valor: brl(ref), valorCor: '#151515', temPill: false, pill: '', compacta: false });
-          rows.push({ label: 'Desconto cliente', sub: '', valor: brl(final), valorCor: VERDE, temPill: true, pill: pillDesc, compacta: false });
+          out.push({ label: label, sub: 'Valor referência ' + concess, valor: brl(ref), valorCor: '#151515', temPill: false, pill: '', compacta: false });
+          linhasExtras(c.extras).forEach(l => out.push(l));
+          out.push({ label: 'Desconto cliente', sub: '', valor: brl(final), valorCor: VERDE, temPill: true, pill: pillDesc, compacta: false });
         }
       });
+      return out;
+    };
+    // altura aproximada (px) de cada tipo de linha, para posicionar o bloco de economia
+    const alturaLinhas = lista => lista.reduce((acc, r) => acc + (r.slim ? 27 : r.compacta ? (r.sub.length > 95 ? 55 : 42) : r.sub ? 50 : 37), 0);
+    const detTop0 = multi ? 340 : isConsumo ? 548 : 404;
+    const ecoTop0 = multi ? 728 : isConsumo ? 739 : 645;
+    const LIMITE_ECO = 760; // acima disso a caixa de economia encosta no bloco do PIX (851px)
+    const fimDetalhe = alt => 42 + alt + 50 + 12; // título + linhas + total + folga
+    let rows;
+    if (multi) {
+      let compactoMulti = compacta;
+      rows = montarMulti(compactoMulti);
+      if (!compactoMulti && detTop0 + fimDetalhe(alturaLinhas(rows)) > LIMITE_ECO) {
+        compactoMulti = true;
+        rows = montarMulti(true);
+      }
     } else if (isConsumo) {
-      rows = [
-        { label: 'Consumo ' + intBr(d.kwh) + ' kWh', sub: 'Valor referência ' + concess, valor: brl(calc.valorRef), valorCor: '#151515', temPill: false, pill: '' },
-        { label: 'Desconto cliente', sub: '', valor: brl(calc.total), valorCor: '#151515', temPill: true, pill: pillDesc }
-      ];
+      rows = [{ label: 'Consumo ' + intBr(d.kwh) + ' kWh', sub: 'Valor referência ' + concess, valor: brl(calc.valorRef), valorCor: '#151515', temPill: false, pill: '' }]
+        .concat(linhasExtras(d.extras))
+        .concat([{ label: 'Desconto cliente', sub: '', valor: brl(calc.total), valorCor: '#151515', temPill: true, pill: pillDesc }]);
     } else {
       rows = [
         { label: 'Contratado', sub: '', valor: brl(d.contratado), valorCor: '#151515', temPill: false, pill: '' },
         { label: 'Taxa mínima', sub: '', valor: brl(d.taxaMinima), valorCor: '#151515', temPill: false, pill: '' }
-      ];
+      ].concat(linhasExtras(d.extras));
+    }
+    let detTop = detTop0;
+    let ecoTop = Math.max(ecoTop0, detTop0 + fimDetalhe(alturaLinhas(rows)));
+    if (!multi && ecoTop > LIMITE_ECO) {
+      // sobe o detalhamento (até 45px) para as linhas extras caberem acima do PIX
+      const sobe = Math.min(ecoTop - LIMITE_ECO, 45);
+      detTop -= sobe;
+      ecoTop -= sobe;
     }
 
     const p = {
@@ -668,10 +744,10 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
       isConsumo: isConsumo,
       mostraConsumo: isConsumo && !multi,
       kwh: intBr(d.kwh),
-      detTop: multi ? '340px' : isConsumo ? '548px' : '404px',
+      detTop: detTop + 'px',
       rows: rows,
       notaTotal: isConsumo ? '' : '(desconto especial para o cliente)',
-      ecoTop: multi ? '728px' : isConsumo ? '739px' : '645px',
+      ecoTop: ecoTop + 'px',
       ecoLeft: isConsumo ? '33px' : '177px',
       ecoWidth: isConsumo ? '728px' : '440px',
       economia: this.msgEconomia(d),
@@ -863,7 +939,10 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         contratado: d.contratado, taxaMinima: d.taxaMinima,
         pix: d.pix, favorecido: d.favorecido, banco: d.banco, agencia: d.agencia, conta: d.conta
       },
-      calc: { valorRef: brl(calc.valorRef), descontoValor: brl(calc.descontoValor), total: brl(calc.total) },
+      calc: {
+        valorRef: brl(calc.valorRef), descontoValor: brl(calc.descontoValor), total: brl(calc.total),
+        temExtras: Math.abs(calc.extras) > 0.004, extras: (calc.extras < 0 ? '−\u00a0' : '+\u00a0') + brl(Math.abs(calc.extras))
+      },
       concessionaria: d.concessionaria || 'Neoenergia',
       docHint: mascaraDoc(d.doc)
         ? 'Detectado: ' + mascaraDoc(d.doc).split(':')[0]
@@ -882,7 +961,7 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
           id: d.pagamentoId, pix: d.pix, favorecido: d.favorecido,
           banco: d.banco, agencia: d.agencia, conta: d.conta, tipoConta: d.tipoConta
         });
-        this.setState({ clienteSel: id, draft: Object.assign({}, base, { id: d.id }) });
+        this.setState({ clienteSel: id, draft: Object.assign({}, base, { id: d.id, extras: d.extras || [] }) });
       },
       onNome: e => this.patch('nome', e.target.value),
       onDoc: e => this.patch('doc', e.target.value),
@@ -903,18 +982,20 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         onKwh: e => {
           const kwh = e.target.value;
           this.setContas(contasDe.map((x, j) => (j === i
-            ? { kwh: kwh, valorRef: Math.round((Number(kwh) || 0) * (Number(d.tarifa) || 1.37) * 100) / 100 }
+            ? Object.assign({}, x, { kwh: kwh, valorRef: Math.round((Number(kwh) || 0) * (Number(d.tarifa) || 1.37) * 100) / 100 })
             : x)));
         },
         onValorRef: e => {
           const valorRef = e.target.value;
           this.setContas(contasDe.map((x, j) => (j === i ? Object.assign({}, x, { valorRef: valorRef }) : x)));
         },
-        onRemover: () => this.setContas(contasDe.filter((x, j) => j !== i))
+        onRemover: () => this.setContas(contasDe.filter((x, j) => j !== i)),
+        extras: formExtras(c.extras, lista => this.setContas(contasDe.map((x, j) => (j === i ? Object.assign({}, x, { extras: lista }) : x))))
       })),
+      extrasForm: formExtras(d.extras, lista => this.patch('extras', lista)),
       addConta: () => {
-        const base = contasDe.length >= 2 ? contasDe : [{ kwh: d.kwh, valorRef: d.valorRef }];
-        this.setContas(base.concat([{ kwh: 0, valorRef: 0 }]));
+        const base = contasDe.length >= 2 ? contasDe : [{ kwh: d.kwh, valorRef: d.valorRef, extras: d.extras || [] }];
+        this.setContas(base.concat([{ kwh: 0, valorRef: 0, extras: [] }]));
       },
       onTarifa: e => this.patch('tarifa', e.target.value),
       onDesconto: e => this.patch('desconto', e.target.value),
@@ -1006,6 +1087,7 @@ class EditorClass extends Component<{ modulo: Modulo; onHome: () => void }, any>
         { k: 'Vencimento', v: dataBr(d.vencimento) },
         { k: 'Tipo', v: isConsumo ? 'Por consumo' : 'Valor fixo' }
       ].concat(multi ? [{ k: 'Contas', v: contasDe.length + ' contas' }] : [])
+        .concat(Math.abs(calc.extras) > 0.004 ? [{ k: 'Taxas/descontos adicionais', v: (calc.extras < 0 ? '−\u00a0' : '+\u00a0') + brl(Math.abs(calc.extras)) }] : [])
         .concat([{ k: 'Total a pagar', v: brl(calc.total) }]),
       economiaMsg: this.msgEconomia(d),
       baixarPdf: () => { this.salvar(d); this.exportarPdf(this.nomeFatura(d)); },

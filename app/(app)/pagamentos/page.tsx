@@ -70,7 +70,9 @@ async function Conteudo({ busca }: { busca: Promise<Busca> }) {
   const titulo =
     sit.estado === "vencida"
       ? "Mensalidade vencida"
-      : sit.estado === "a_vencer"
+      : sit.estado === "carencia"
+        ? "Pagamento pendente"
+        : sit.estado === "a_vencer"
         ? "Mensalidade a vencer"
         : "Tudo em dia";
   const detalhe =
@@ -101,6 +103,11 @@ async function Conteudo({ busca }: { busca: Promise<Busca> }) {
           O pagamento não foi aprovado. Tente novamente ou use outra forma de pagamento.
         </div>
       )}
+      {sit.estado === "carencia" && confirmacao !== "ok" && (
+        <div className="rounded-xl border border-[#f1c4c4] bg-[#fdeaea] text-[#b42323] px-4 py-3 text-[14.5px] font-semibold">
+          Seu pagamento está pendente. Regularize abaixo para que o acesso à plataforma não seja cortado.
+        </div>
+      )}
       {bloqueado && confirmacao !== "ok" && (
         <div className="rounded-xl border border-[#f1c4c4] bg-[#fdeaea] text-[#b42323] px-4 py-3 text-[14.5px] font-semibold">
           O acesso à plataforma está bloqueado por mensalidade em atraso. Regularize o pagamento abaixo para liberar.
@@ -112,7 +119,7 @@ async function Conteudo({ busca }: { busca: Promise<Busca> }) {
           <span
             className={
               "block w-2.5 h-2.5 rounded-full " +
-              (sit.estado === "vencida" ? "bg-red-600" : sit.estado === "a_vencer" ? "bg-brand" : "bg-green-600")
+              (sit.estado === "vencida" || sit.estado === "carencia" ? "bg-red-600" : sit.estado === "a_vencer" ? "bg-brand" : "bg-green-600")
             }
           />
           <h2 className="font-cond text-2xl font-extrabold leading-none m-0">{titulo}</h2>

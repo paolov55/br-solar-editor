@@ -17,8 +17,12 @@ export type Cobranca = {
   baixa_manual: boolean;
 };
 
+/** Dias de uso liberado depois do vencimento, com avisos, antes de bloquear. */
+export const CARENCIA_DIAS = 3;
+
 export type Situacao = {
-  estado: "em_dia" | "a_vencer" | "vencida";
+  /** "carencia": venceu, mas ainda dentro dos dias de tolerância (acesso liberado, com avisos) */
+  estado: "em_dia" | "a_vencer" | "carencia" | "vencida";
   /** cobrança pendente mais antiga (a que vence primeiro) */
   aberta: Cobranca | null;
   /** dias até o vencimento da cobrança aberta (negativo = atrasada) */
@@ -77,7 +81,8 @@ export function calcularSituacao(cobrancas: Cobranca[], cfg: Config): Situacao {
   const aberta = cobrancas.filter((c) => c.status === "pendente").sort((a, b) => a.vencimento.localeCompare(b.vencimento))[0] ?? null;
   if (!aberta) return { estado: "em_dia", aberta: null, dias: null };
   const dias = diasEntre(hoje(), aberta.vencimento);
-  if (dias < 0) return { estado: "vencida", aberta, dias };
+  if (dias < -CARENCIA_DIAS) return { estado: "vencida", aberta, dias };
+  if (dias < 0) return { estado: "carencia", aberta, dias };
   if (dias <= cfg.lembrete_dias) return { estado: "a_vencer", aberta, dias };
   return { estado: "em_dia", aberta, dias };
 }
